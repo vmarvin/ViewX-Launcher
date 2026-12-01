@@ -88,6 +88,16 @@ namespace VX_Launcher
         private CancellationTokenSource? _exitAfterCts;
 
         /// <summary>
+        /// Источник отмены для текущей операции входа или выхода через UI Automation.
+        /// </summary>
+        private CancellationTokenSource? _operationCts;
+
+        /// <summary>
+        /// Признак выполнения длительной операции: повторный запуск в это время не начинается.
+        /// </summary>
+        private bool _isBusy;
+
+        /// <summary>
         /// Признак использования русского интерфейса.
         /// </summary>
         private readonly bool _isRussianUi = CultureInfo.CurrentUICulture.TwoLetterISOLanguageName.Equals("ru", StringComparison.OrdinalIgnoreCase);
@@ -132,6 +142,10 @@ namespace VX_Launcher
             Closing += (_, _) =>
             {
                 SystemEvents.SessionSwitch -= SystemEvents_SessionSwitch;
+
+                // Прерываем незавершённую операцию UI Automation, чтобы она не ждала ViewX.
+                _operationCts?.Cancel();
+
                 StopExitAfterMonitoring();
                 StopAttachMonitoring();
                 SaveSettings();
@@ -174,40 +188,101 @@ namespace VX_Launcher
             : "No matching systems were found in Systems.xml.";
 
         /// <summary>
-        /// Возвращает локализованную строку о некорректно заполненном поле системы.
+        /// Возвращает локализованную строку о неудачном входе с причинами, полученными от ViewX.
         /// </summary>
-        private string TextInvalidSystem() => _isRussianUi
-            ? "Заполните поле \"Система\" или проверьте его значение."
-            : "Fill in the System field or check its value.";
+        /// <param name="details">Сообщения, которые вернул ViewX.</param>
+        private string TextLogonFailed(IReadOnlyList<string> details)
+        {
+            string prefix = _isRussianUi
+                ? "Не удалось выполнить вход ни в одну систему."
+                : "Failed to log on to any system.";
+
+            return details.Count == 0 ? prefix : $"{prefix} {string.Join("; ", details)}";
+        }
 
         /// <summary>
-        /// Возвращает локализованную строку о неудачном входе.
+        /// Возвращает локализованную строку о неудачном выходе с причинами, полученными от ViewX.
         /// </summary>
-        private string TextLogonFailed(int failCount) => _isRussianUi
-            ? (failCount > 1
-                ? $"Не удалось выполнить вход ни для одной системы. Ошибок: {failCount}."
-                : "Не удалось выполнить вход ни для одной системы.")
-            : (failCount > 1
-                ? $"Failed to log on to any system. Errors: {failCount}."
-                : "Failed to log on to any system.");
+        /// <param name="details">Сообщения, которые вернул ViewX.</param>
+        private string TextLogoffFailed(IReadOnlyList<string> details)
+        {
+            string prefix = _isRussianUi
+                ? "Не удалось выполнить выход ни из одной системы."
+                : "Failed to log off from any system.";
+
+            return details.Count == 0 ? prefix : $"{prefix} {string.Join("; ", details)}";
+        }
 
         /// <summary>
-        /// Возвращает локализованную строку о неудачном выходе.
+        /// Возвращает локализованную строку о недоступном диалоге выхода ViewX.
         /// </summary>
-        private string TextLogoffFailed(int failCount) => _isRussianUi
-            ? (failCount > 1
-                ? $"Не удалось выполнить выход ни для одной системы. Ошибок: {failCount}."
-                : "Не удалось выполнить выход ни для одной системы.")
-            : (failCount > 1
-                ? $"Failed to log off from any system. Errors: {failCount}."
-                : "Failed to log off from any system.");
+        private string TextLogOffDialogFailed() => _isRussianUi
+            ? "Не удалось открыть диалог выхода ViewX."
+            : "The ViewX log off dialog could not be opened.";
 
         /// <summary>
-        /// Возвращает локализованную строку о недоступности активного процесса ViewX.
+        /// Возвращает локализованную строку о том, что ViewX не завершил выход вовремя.
         /// </summary>
-        private string TextViewXProcessNotFound() => _isRussianUi
-            ? "Активный процесс SE.Scada.ViewX.exe не найден."
-            : "Active SE.Scada.ViewX.exe process was not found.";
+        private string TextLogOffTimeout() => _isRussianUi
+            ? "ViewX не завершил выход за отведённое время."
+            : "ViewX did not finish logging off in time.";
+
+        /// <summary>
+        /// Возвращает локализованную строку о ненайденном клиенте ViewX.
+        /// </summary>
+        private string TextViewXNotFound() => _isRussianUi
+            ? "Не удалось найти или запустить SE.Scada.ViewX.exe."
+            : "SE.Scada.ViewX.exe could not be found or started.";
+
+        /// <summary>
+        /// Возвращает локализованную строку об отсутствии системы в списке ViewX.
+        /// </summary>
+        /// <param name="system">Запрошенное имя системы.</param>
+        private string TextSystemNotListed(string system) => _isRussianUi
+            ? $"Система \"{system}\" отсутствует в списке входа ViewX."
+            : $"System \"{system}\" is not available in the ViewX logon list.";
+
+        /// <summary>
+        /// Возвращает локализованную строку об отсутствии пункта входа во все системы.
+        /// </summary>
+        private string TextAllSystemsNotFound() => _isRussianUi
+            ? "В диалоге входа ViewX не найден пункт для входа во все системы."
+            : "The ViewX logon dialog has no entry for logging on to all systems.";
+
+        /// <summary>
+        /// Возвращает локализованную строку о недоступном диалоге входа ViewX.
+        /// </summary>
+        private string TextLogOnDialogFailed() => _isRussianUi
+            ? "Не удалось открыть диалог входа ViewX."
+            : "The ViewX logon dialog could not be opened.";
+
+        /// <summary>
+        /// Возвращает локализованную строку об истечении времени ожидания ответа ViewX.
+        /// </summary>
+        private string TextLogOnTimeout() => _isRussianUi
+            ? "ViewX не ответил за отведённое время."
+            : "ViewX did not respond in time.";
+
+        /// <summary>
+        /// Возвращает локализованную строку об ошибке UI Automation.
+        /// </summary>
+        /// <param name="details">Подробности ошибки.</param>
+        private string TextAutomationError(IReadOnlyList<string> details)
+        {
+            string prefix = _isRussianUi
+                ? "Ошибка управления интерфейсом ViewX (UI Automation)."
+                : "ViewX UI Automation error.";
+
+            return details.Count == 0 ? prefix : $"{prefix} {string.Join("; ", details)}";
+        }
+
+        /// <summary>
+        /// Возвращает локализованную строку о непредвиденной ошибке.
+        /// </summary>
+        /// <param name="message">Текст ошибки.</param>
+        private string TextUnexpectedError(string message) => _isRussianUi
+            ? $"Непредвиденная ошибка: {message}"
+            : $"Unexpected error: {message}";
 
         /// <summary>
         /// Возвращает текст обратного отсчёта повторного запуска ViewX.
@@ -323,18 +398,6 @@ namespace VX_Launcher
         }
 
         /// <summary>
-        /// Возвращает список целевых систем для текущего значения поля System.
-        /// </summary>
-        /// <param name="system">Текущее значение поля System.</param>
-        /// <returns>Список систем для обработки.</returns>
-        private static List<string> GetTargetSystems(string system)
-        {
-            return system == "*"
-                ? GetEligibleSystems()
-                : [system];
-        }
-
-        /// <summary>
         /// Возвращает задержку повторного запуска ViewX в секундах.
         /// Некорректное значение заменяется на значение по умолчанию.
         /// </summary>
@@ -402,13 +465,16 @@ namespace VX_Launcher
         }
 
         /// <summary>
-        /// Запускает авторизацию по одной системе или по списку систем из XML.
-        /// Если поле "Система" пустое, оно заменяется на символ <c>*</c> и включается режим XML.
+        /// Запускает вход через диалог ViewX: в одну систему или сразу во все системы.
+        /// Если поле "Система" пустое, оно заменяется на символ <c>*</c>.
         /// </summary>
         /// <param name="sender">Источник события.</param>
         /// <param name="e">Аргументы события нажатия кнопки.</param>
-        private void BtnStart_Click(object sender, RoutedEventArgs e)
+        private async void BtnStart_Click(object sender, RoutedEventArgs e)
         {
+            if (_isBusy)
+                return;
+
             // Если был активен предыдущий attach-мониторинг, завершаем его,
             // чтобы новое ручное нажатие кнопки не создавало дублирующий цикл.
             StopAttachMonitoring();
@@ -423,7 +489,7 @@ namespace VX_Launcher
             string login = TxtLogin.Text.Trim();
             string password = TxtPassword.Password;
 
-            // Пустое поле системы трактуем как запрос на массовый вход по XML-списку.
+            // Пустое поле системы трактуем как запрос на вход во все системы.
             if (string.IsNullOrWhiteSpace(system))
             {
                 system = "*";
@@ -431,7 +497,7 @@ namespace VX_Launcher
             }
 
             // Сохраняем текущий снимок полей сразу, чтобы состояние чекбокса
-            // и введённые значения не зависели от результата логина.
+            // и введённые значения не зависели от результата входа.
             SaveSettings();
 
             // Логин обязателен для любого режима авторизации.
@@ -441,56 +507,66 @@ namespace VX_Launcher
                 return;
             }
 
-            // Если в поле системы стоит *, работаем по XML-списку.
-            // Иначе выполняем вход только в конкретную указанную систему.
-            List<string> systems = GetTargetSystems(system);
-
-            // Если список пуст, дальнейшая авторизация бессмысленна.
-            if (systems.Count == 0)
+            // Список систем нужен, чтобы отличить пункт «все системы» в диалоге ViewX.
+            List<string> knownSystems = GetEligibleSystems();
+            if (system == "*" && knownSystems.Count == 0)
             {
-                ShowError(system == "*" ? TextNoSystemsFound() : TextInvalidSystem());
+                ShowError(TextNoSystemsFound());
                 return;
             }
 
-            // Один экземпляр ViewX.Application используется для серии попыток входа.
-            var viewXApp = new ViewX.Application();
-            int successCount = 0;
-            int failCount = 0;
+            SetBusy(true);
+            using CancellationTokenSource operationCts = new();
+            _operationCts = operationCts;
 
-            // Выполняем вход по всем выбранным системам.
-            foreach (string targetSystem in systems)
+            try
             {
-                if (CSLogon.LogOn(targetSystem, login, password, viewXApp))
-                    successCount++;
-                else
-                    failCount++;
+                // UI Automation управляет чужим интерфейсом, поэтому сценарий выполняется
+                // в фоновом потоке: окно приложения остаётся отзывчивым на время подключения.
+                ViewXLogOnResult result = await Task.Run(
+                    () => ViewXAutomation.LogOn(system, knownSystems, login, password, operationCts.Token),
+                    operationCts.Token);
+
+                // Успех считается достигнутым при наличии хотя бы одного успешного входа.
+                if (result.Success)
+                {
+                    // Поднимаем окно ViewX поверх остальных окон, чтобы можно было сразу приступить к работе.
+                    BringViewXWindowToTop();
+
+                    // Если пользователь включил режим attach, начинаем фоновое ожидание завершения ViewX.
+                    if (ChkAttachToProcess.IsChecked == true)
+                        StartAttachMonitoring();
+
+                    return;
+                }
+
+                ShowError(DescribeLogOnFailure(result, system));
             }
-
-            // При успешном логоне поднимаем окно ViewX поверх остальных окон, чтобы пользователь мог сразу приступить к работе.
-            if (successCount > 0)
+            catch (OperationCanceledException)
             {
-                BringViewXWindowToTop();
+                // Операция прервана при закрытии приложения.
             }
-
-            // Если пользователь включил режим attach и хотя бы один логон прошёл успешно,
-            // начинаем фоновое ожидание завершения процесса ViewX.
-            if (successCount > 0 && ChkAttachToProcess.IsChecked == true)
-                StartAttachMonitoring();
-
-            // Успех считается достигнутым при наличии хотя бы одного успешного логина.
-            if (successCount == 0)
+            catch (Exception exception)
             {
-                ShowError(TextLogonFailed(failCount));
+                ShowError(TextUnexpectedError(exception.Message));
+            }
+            finally
+            {
+                _operationCts = null;
+                SetBusy(false);
             }
         }
 
         /// <summary>
-        /// Выполняет выход из выбранной системы или списка систем и останавливает мониторинг ViewX.
+        /// Выполняет выход из систем ViewX и закрывает приложение.
         /// </summary>
         /// <param name="sender">Источник события.</param>
         /// <param name="e">Аргументы события нажатия кнопки.</param>
-        private void BtnLogOff_Click(object sender, RoutedEventArgs e)
+        private async void BtnLogOff_Click(object sender, RoutedEventArgs e)
         {
+            if (_isBusy)
+                return;
+
             // Выход должен прервать текущий сеанс отслеживания ViewX, но не менять состояние чекбокса.
             StopAttachMonitoring();
             StopExitAfterMonitoring();
@@ -501,51 +577,93 @@ namespace VX_Launcher
             // Сохраняем настройки кнопки Exit независимо от результата выхода.
             SaveSettings();
 
-            string system = TxtSystem.Text.Trim();
-            if (string.IsNullOrWhiteSpace(system))
-            {
-                system = "*";
-                TxtSystem.Text = system;
-            }
-
-            List<string> systems = GetTargetSystems(system);
-
-            if (systems.Count == 0)
-            {
-                ShowError(system == "*" ? TextNoSystemsFound() : TextInvalidSystem());
-                return;
-            }
-
             // Если активного процесса ViewX нет, создавать новый экземпляр не требуется и выход невозможен.
-            if (FindCurrentUserViewXProcess() is null)
+            if (!ViewXAutomation.IsRunning())
             {
                 ExitApplication();
                 return;
             }
 
-            var viewXApp = new ViewX.Application();
-            int successCount = 0;
-            int failCount = 0;
+            SetBusy(true);
+            using CancellationTokenSource operationCts = new();
+            _operationCts = operationCts;
 
-            foreach (string targetSystem in systems)
+            try
             {
-                if (CSLogon.LogOff(targetSystem, viewXApp))
-                    successCount++;
-                else
-                    failCount++;
-            }
+                ViewXLogOffResult logOffResult = await Task.Run(
+                    () => ViewXAutomation.LogOff(operationCts.Token),
+                    operationCts.Token);
 
-            if (successCount > 0)
-            {
-                CloseViewXWindow();
+                if (!logOffResult.Success)
+                {
+                    ShowError(DescribeLogOffFailure(logOffResult));
+                    return;
+                }
+
+                // После успешного выхода закрываем ViewX и завершаем работу лаунчера.
+                bool closed = await Task.Run(
+                    () => ViewXAutomation.CloseMainWindow(operationCts.Token),
+                    operationCts.Token);
+
+                if (!closed)
+                    CloseViewXWindow();
+
                 Application.Current.Shutdown();
-                return;
             }
-
-            if (successCount == 0)
+            catch (OperationCanceledException)
             {
-                ShowError(TextLogoffFailed(failCount));
+                // Операция прервана при закрытии приложения.
             }
+            catch (Exception exception)
+            {
+                ShowError(TextUnexpectedError(exception.Message));
+            }
+            finally
+            {
+                _operationCts = null;
+                SetBusy(false);
+            }
+        }
+
+        /// <summary>
+        /// Преобразует результат операции входа в текст для области сообщений.
+        /// </summary>
+        /// <param name="result">Результат операции входа.</param>
+        /// <param name="system">Запрошенная система.</param>
+        /// <returns>Текст сообщения об ошибке.</returns>
+        private string DescribeLogOnFailure(ViewXLogOnResult result, string system) => result.Outcome switch
+        {
+            ViewXLogOnOutcome.ViewXNotFound => TextViewXNotFound(),
+            ViewXLogOnOutcome.SystemNotFound => TextSystemNotListed(system),
+            ViewXLogOnOutcome.AllSystemsNotFound => TextAllSystemsNotFound(),
+            ViewXLogOnOutcome.DialogNotOpened => TextLogOnDialogFailed(),
+            ViewXLogOnOutcome.TimedOut => TextLogOnTimeout(),
+            ViewXLogOnOutcome.AutomationError => TextAutomationError(result.Details),
+            _ => TextLogonFailed(result.Details)
+        };
+
+        /// <summary>
+        /// Преобразует результат операции выхода в текст для области сообщений.
+        /// </summary>
+        /// <param name="result">Результат операции выхода.</param>
+        /// <returns>Текст сообщения об ошибке.</returns>
+        private string DescribeLogOffFailure(ViewXLogOffResult result) => result.Outcome switch
+        {
+            ViewXLogOffOutcome.DialogNotOpened => TextLogOffDialogFailed(),
+            ViewXLogOffOutcome.TimedOut => TextLogOffTimeout(),
+            ViewXLogOffOutcome.AutomationError => TextAutomationError(result.Details),
+            _ => TextLogoffFailed(result.Details)
+        };
+
+        /// <summary>
+        /// Блокирует кнопки на время выполнения длительной операции.
+        /// </summary>
+        /// <param name="busy">Признак выполнения операции.</param>
+        private void SetBusy(bool busy)
+        {
+            _isBusy = busy;
+            BtnLogOn.IsEnabled = !busy;
+            BtnExit.IsEnabled = !busy;
         }
 
         /// <summary>
@@ -560,6 +678,7 @@ namespace VX_Launcher
 
         /// <summary>
         /// Закрывает главное окно ViewX через WM_CLOSE.
+        /// Используется как резервный путь, если UI Automation не смог закрыть окно.
         /// </summary>
         private void CloseViewXWindow()
         {

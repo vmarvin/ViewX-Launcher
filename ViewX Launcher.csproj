@@ -15,16 +15,6 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <COMReference Include="ViewX">
-      <WrapperTool>tlbimp</WrapperTool>
-      <VersionMinor>30</VersionMinor>
-      <VersionMajor>1</VersionMajor>
-      <Guid>eead1000-0777-11d2-af05-0000e82e7a14</Guid>
-      <Lcid>0</Lcid>
-      <Isolated>false</Isolated>
-      <EmbedInteropTypes>true</EmbedInteropTypes>
-    </COMReference>
-
     <None Include="README.md">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
       <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
