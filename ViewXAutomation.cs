@@ -1,4 +1,5 @@
-﻿using System.Diagnostics;
+﻿using Microsoft.Win32;
+using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Windows.Automation;
@@ -398,19 +399,18 @@ namespace VX_Launcher
                 // Убираем диалог, оставшийся от предыдущей попытки, чтобы начать с чистого состояния.
                 CloseSecurityDialog(mainWindow);
 
-                // Если вход не выполнялся, выходить не из чего.
-                if (!IsLoggedOn(mainWindow))
-                    return new ViewXLogOffResult(ViewXLogOffOutcome.NotLoggedOn);
-
-                // Кнопка в панели состояния открывает диалог подтверждения выхода.
-                InvokeLogOffButton(mainWindow);
+                // Кнопка выхода в панели состояния открывает диалог подтверждения выхода.
+                bool invoked = InvokeLogOffButton(mainWindow);
 
                 AutomationElement? dialog = WaitForSecurityDialog(mainWindow, TimeSpan.FromSeconds(15), token);
 
-                // Выход без диалога: проверяем состояние сеанса напрямую.
+                // Диалог не появился: либо выходить не из чего, либо ViewX завершил выход сам.
                 if (dialog is null)
                 {
-                    return WaitUntil(() => !IsLoggedOn(mainWindow), LogOffTimeout, token)
+                    if (!invoked)
+                        return new ViewXLogOffResult(ViewXLogOffOutcome.NotLoggedOn);
+
+                    return WaitUntil(() => !IsLoggedOn(mainWindow), TimeSpan.FromSeconds(15), token)
                         ? new ViewXLogOffResult(ViewXLogOffOutcome.Success)
                         : new ViewXLogOffResult(ViewXLogOffOutcome.DialogNotOpened);
                 }
@@ -598,19 +598,10 @@ namespace VX_Launcher
                 }
             }
 
-            // Стандартные каталоги установки ClearSCADA.
-            string?[] programFilesRoots =
-            [
-                Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86),
-                Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles)
-            ];
-
-            foreach (string? root in programFilesRoots)
+            // Каталог клиента, записанный установщиком ClearSCADA в реестр.
+            foreach (string installLocation in ReadClientInstallLocations())
             {
-                if (string.IsNullOrEmpty(root))
-                    continue;
-
-                string candidate = Path.Combine(root, "Schneider Electric", "ClearSCADA", ExecutableName);
+                string candidate = Path.Combine(installLocation, ExecutableName);
                 if (File.Exists(candidate))
                 {
                     path = candidate;
@@ -618,7 +609,144 @@ namespace VX_Launcher
                 }
             }
 
+            // Стандартные каталоги установки. Начиная с Geo SCADA Expert 2025
+            // клиент ставится в каталог "ClearSCADA Client", в старых версиях — в "ClearSCADA".
+            string?[] programFilesRoots =
+            [
+                Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
+                Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86)
+            ];
+
+            foreach (string? root in programFilesRoots)
+            {
+                if (string.IsNullOrEmpty(root))
+                    continue;
+
+                foreach (string folderName in new[] { "ClearSCADA Client", "ClearSCADA" })
+                {
+                    string candidate = Path.Combine(root, "Schneider Electric", folderName, ExecutableName);
+                    if (File.Exists(candidate))
+                    {
+                        path = candidate;
+                        return true;
+                    }
+                }
+            }
+
+            // Последний вариант: ищем самый новый клиент во всех каталогах Schneider Electric,
+            // потому что имя каталога зависит от версии и установленных обновлений.
+            string? newestExecutable = FindNewestClientExecutable(programFilesRoots);
+            if (newestExecutable is not null)
+            {
+                path = newestExecutable;
+                return true;
+            }
+
             return false;
+        }
+
+        /// <summary>
+        /// Читает из реестра каталоги клиента ClearSCADA, записанные установщиком.
+        /// </summary>
+        /// <returns>Список существующих каталогов клиента.</returns>
+        private static IEnumerable<string> ReadClientInstallLocations()
+        {
+            List<string> locations = [];
+
+            foreach (RegistryView view in new[] { RegistryView.Registry64, RegistryView.Registry32 })
+            {
+                try
+                {
+                    using RegistryKey baseKey = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, view);
+                    using RegistryKey? clearScadaKey = baseKey.OpenSubKey(@"SOFTWARE\Schneider Electric\ClearSCADA");
+                    if (clearScadaKey is null)
+                        continue;
+
+                    foreach (string valueName in new[] { "InstallLocationClient", "InstallLocationClientx86", "InstallLocation" })
+                    {
+                        if (clearScadaKey.GetValue(valueName) is string location && !string.IsNullOrWhiteSpace(location))
+                            locations.Add(location.Trim());
+                    }
+                }
+                catch (Exception exception) when (exception is UnauthorizedAccessException
+                                                   or System.Security.SecurityException
+                                                   or IOException)
+                {
+                    // Реестр недоступен — останутся стандартные каталоги.
+                }
+            }
+
+            return locations
+                .Where(location => !string.IsNullOrWhiteSpace(location) && Directory.Exists(location))
+                .Distinct(StringComparer.OrdinalIgnoreCase);
+        }
+
+        /// <summary>
+        /// Ищет самый новый клиент ViewX среди каталогов установки Schneider Electric.
+        /// </summary>
+        /// <param name="programFilesRoots">Корневые каталоги Program Files.</param>
+        /// <returns>Путь к SE.Scada.ViewX.exe или <c>null</c>.</returns>
+        private static string? FindNewestClientExecutable(IEnumerable<string?> programFilesRoots)
+        {
+            string? newestPath = null;
+            Version? newestVersion = null;
+
+            foreach (string? root in programFilesRoots)
+            {
+                if (string.IsNullOrEmpty(root))
+                    continue;
+
+                string vendorFolder = Path.Combine(root, "Schneider Electric");
+                if (!Directory.Exists(vendorFolder))
+                    continue;
+
+                List<string> candidates;
+                try
+                {
+                    candidates = Directory.EnumerateDirectories(vendorFolder)
+                        .Select(folder => Path.Combine(folder, ExecutableName))
+                        .Where(File.Exists)
+                        .ToList();
+                }
+                catch (Exception exception) when (exception is UnauthorizedAccessException or IOException)
+                {
+                    continue;
+                }
+
+                foreach (string candidate in candidates)
+                {
+                    Version? version = ReadFileVersion(candidate);
+
+                    if (newestPath is null ||
+                        (version is not null && (newestVersion is null || version > newestVersion)))
+                    {
+                        newestPath = candidate;
+                        newestVersion = version ?? newestVersion;
+                    }
+                }
+            }
+
+            return newestPath;
+        }
+
+        /// <summary>
+        /// Читает версию файла, не прерывая поиск при ошибке.
+        /// </summary>
+        /// <param name="filePath">Путь к файлу.</param>
+        /// <returns>Версия файла или <c>null</c>.</returns>
+        private static Version? ReadFileVersion(string filePath)
+        {
+            try
+            {
+                _ = Version.TryParse(FileVersionInfo.GetVersionInfo(filePath).FileVersion, out Version? version);
+                return version;
+            }
+            catch (Exception exception) when (exception is FileNotFoundException
+                                               or IOException
+                                               or UnauthorizedAccessException)
+            {
+                return null;
+            }
         }
 
         /// <summary>
@@ -1267,18 +1395,18 @@ namespace VX_Launcher
         /// Нажимает кнопку выхода в панели состояния ViewX.
         /// </summary>
         /// <param name="mainWindow">Главное окно ViewX.</param>
-        private static void InvokeLogOffButton(AutomationElement mainWindow)
+        /// <returns><c>true</c>, если кнопка найдена и нажата.</returns>
+        private static bool InvokeLogOffButton(AutomationElement mainWindow)
         {
             AutomationElement? logOffButton = FindByAutomationId(mainWindow, LogOffButtonAutomationId);
             if (logOffButton is not null && TryInvoke(logOffButton))
-                return;
+                return true;
 
             AutomationElement? ribbonButton = FindByAutomationId(mainWindow, RibbonLogOffSingleAutomationId);
             if (ribbonButton is null || !SafeIsEnabled(ribbonButton))
                 ribbonButton = FindByAutomationId(mainWindow, RibbonLogOffMultipleAutomationId);
 
-            if (ribbonButton is not null)
-                TryInvoke(ribbonButton);
+            return ribbonButton is not null && TryInvoke(ribbonButton);
         }
 
         /// <summary>

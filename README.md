@@ -32,13 +32,13 @@
 ### Системные требования
 
 - Windows.
-- Установленный клиент ClearSCADA (`SE.Scada.ViewX.exe`).
+- Установленный клиент ClearSCADA / Geo SCADA Expert (`SE.Scada.ViewX.exe`); проверено на версиях 6.81 (2019) и 6.88 (2025 R2).
 - .NET 10 runtime не нужен при публикации в self-contained режиме.
 - Клиент ViewX должен быть запущен от того же пользователя и в том же сеансе, что и лаунчер: UI Automation не может управлять приложением с более высокими правами.
 
 ### Как выполняется вход
 
-1. Лаунчер ищет процесс `SE.Scada.ViewX` в текущем сеансе пользователя. Если процесса нет, `SE.Scada.ViewX.exe` запускается: путь берётся у уже запущенного экземпляра, затем проверяются стандартные каталоги `%ProgramFiles(x86)%\Schneider Electric\ClearSCADA` и `%ProgramFiles%\Schneider Electric\ClearSCADA`.
+1. Лаунчер ищет процесс `SE.Scada.ViewX` в текущем сеансе пользователя. Если процесса нет, `SE.Scada.ViewX.exe` запускается. Путь определяется так: у уже запущенного экземпляра, затем из реестра (`HKLM\SOFTWARE\Schneider Electric\ClearSCADA` → `InstallLocationClient` / `InstallLocationClientx86`), затем из стандартных каталогов (`%ProgramFiles%\Schneider Electric\ClearSCADA Client`, `...\ClearSCADA`, `%ProgramFiles(x86)%\...`) и, наконец, поиском самого нового клиента в каталогах `Schneider Electric\*`.
 2. Ожидается главное окно ViewX (`AutomationId = mainWindow`) и кнопка входа (`logOnButton`).
 3. Открывается диалог входа ViewX. Диалог, оставшийся от предыдущей попытки, предварительно закрывается, чтобы вход начинался с чистого состояния.
 4. В списке систем (`AID_LogOn_Systems`) выбирается нужная система; для режима `*` — пункт **All Systems**.
@@ -128,11 +128,7 @@ dotnet publish -c Release
 
 ### Иконка приложения
 
-Иконка приложения извлекается из:
-
-`C:\Program Files (x86)\Schneider Electric\ClearSCADA\ClientConfig.exe`
-
-и подключается как иконка итогового `.exe`.
+Иконка приложения взята из `ClientConfig.exe` клиента ClearSCADA (в Geo SCADA Expert 2025 R2 это `C:\Program Files\Schneider Electric\ClearSCADA Client\ClientConfig.exe`) и сохранена в проекте как `app.ico`, поэтому путь к установленному клиенту при сборке не требуется.
 
 ### Технические детали
 
@@ -211,13 +207,13 @@ The interface automatically switches to Russian when the system UI language is R
 ### Requirements
 
 - Windows.
-- An installed ClearSCADA client (`SE.Scada.ViewX.exe`).
+- An installed ClearSCADA / Geo SCADA Expert client (`SE.Scada.ViewX.exe`); tested with 6.81 (2019) and 6.88 (2025 R2).
 - No .NET 10 runtime required when published as self-contained.
 - The ViewX client must run under the same user and in the same session as the launcher: UI Automation cannot drive an application that runs with higher privileges.
 
 ### How logon works
 
-1. The launcher looks for a `SE.Scada.ViewX` process in the current user session. If there is none, `SE.Scada.ViewX.exe` is started: its path is taken from a running instance, then from the standard `%ProgramFiles(x86)%\Schneider Electric\ClearSCADA` and `%ProgramFiles%\Schneider Electric\ClearSCADA` folders.
+1. The launcher looks for a `SE.Scada.ViewX` process in the current user session. If there is none, `SE.Scada.ViewX.exe` is started. Its path is resolved from a running instance, then from the registry (`HKLM\SOFTWARE\Schneider Electric\ClearSCADA` → `InstallLocationClient` / `InstallLocationClientx86`), then from the standard folders (`%ProgramFiles%\Schneider Electric\ClearSCADA Client`, `...\ClearSCADA`, `%ProgramFiles(x86)%\...`), and finally by searching for the newest client under `Schneider Electric\*`.
 2. The launcher waits for the ViewX main window (`AutomationId = mainWindow`) and the Log On button (`logOnButton`).
 3. The ViewX logon dialog is opened. A dialog left over from a previous attempt is closed first so that logon always starts from a clean state.
 4. The requested system is selected in the system list (`AID_LogOn_Systems`); for `*` the **All Systems** entry is selected.
@@ -307,11 +303,7 @@ The result is placed in the publish folder for `win-x64`.
 
 ### Application icon
 
-The app icon is extracted from:
-
-`C:\Program Files (x86)\Schneider Electric\ClearSCADA\ClientConfig.exe`
-
-and assigned as the executable icon.
+The app icon is taken from the ClearSCADA client's `ClientConfig.exe` (in Geo SCADA Expert 2025 R2: `C:\Program Files\Schneider Electric\ClearSCADA Client\ClientConfig.exe`) and stored in the project as `app.ico`, so no installed client path is needed at build time.
 
 ### Technical details
 
